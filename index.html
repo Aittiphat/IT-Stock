@@ -638,8 +638,13 @@ async function handleCode(raw, force){
   const now = Date.now();
   if(!force && code === lastCode && now - lastAt < 8000) return;
   lastCode = code; lastAt = now; busy = true;
+  beep(1500, .05); vib(40);                         // ตอบสนองทันทีที่ตัวอ่านเจอโค้ด ไม่ต้องค้างมือรอเซิร์ฟเวอร์
+  toast('✓ อ่านได้แล้ว กำลังตรวจในชีต…');
+  const t0 = performance.now();
   try{
-    render(await api('apiScan', code, $('who').value.trim(), PIN), code);
+    const res = await api('apiScan', code, $('who').value.trim(), PIN);
+    const d = $('dbg'); if(d){ d.hidden = false; d.textContent = 'เซิร์ฟเวอร์ตอบใน ' + ((performance.now() - t0) / 1000).toFixed(1) + ' วิ'; }
+    render(res, code);
   }catch(e){
     showCard('bad', '!', 'เกิดข้อผิดพลาด', '<div class="info">' + esc(e.message) + '</div>');
     feedback('bad');
