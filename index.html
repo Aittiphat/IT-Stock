@@ -149,6 +149,14 @@
   .badge{position:absolute;top:2px;left:calc(50% + 10px);background:var(--bad);color:#fff;font-size:11px;min-width:20px;height:20px;border-radius:99px;display:grid;place-items:center;padding:0 5px}
 
   /* ---------- Overlay / toast ---------- */
+  .dup{text-align:center;border-top:8px solid var(--warn);animation:pop .2s ease-out}
+  .dup .dupico{font-size:46px;line-height:1}
+  .dup .dupt{font-size:24px;font-weight:700;color:var(--warn);margin:4px 0}
+  .dup .dups{font-size:14px;color:var(--muted);margin-bottom:6px}
+  .dup .name{margin:10px 0 8px}
+  .dup .chips{justify-content:center}
+  .dup .dupwho{background:var(--warnbg);border:1px solid var(--warnline);border-radius:12px;padding:8px 10px;margin:12px 0;font-size:14px;text-align:left}
+  .dup .btn{margin-top:4px}
   #banner{position:fixed;left:12px;right:12px;bottom:calc(92px + env(safe-area-inset-bottom,0px));z-index:15;border-radius:18px;padding:14px 16px;color:#fff;box-shadow:0 10px 30px rgba(0,0,0,.45);display:none}
   #banner.show{display:block;animation:pop .2s ease-out}
   #banner.ok{background:#15803d} #banner.warn{background:#b45309} #banner.bad{background:#b91c1c}
@@ -263,6 +271,15 @@
     <div class="field" style="margin:6px 0 10px"><input id="urlIn" type="text" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" autocapitalize="off"></div>
     <button class="btn full" onclick="submitUrl()">บันทึก</button>
     <div id="urlErr" class="note" style="color:var(--bad)"></div>
+  </div>
+</div>
+<div class="ov" id="dupOv">
+  <div class="card dup">
+    <div class="dupico">⚠️</div>
+    <div class="dupt">เช็คไปแล้ว!</div>
+    <div class="dups">รายการนี้ถูกตรวจนับแล้ว ระบบไม่บันทึกซ้ำ</div>
+    <div id="dupBody"></div>
+    <button class="btn full" onclick="closeDup()">รับทราบ</button>
   </div>
 </div>
 <div id="banner" onclick="hideBanner()"></div>
@@ -528,7 +545,7 @@ function submitManual(){
 }
 async function handleCode(raw, force){
   const code = String(raw || '').trim();
-  if(!code || busy) return;
+  if(!code || busy || dupOpen) return;
   const now = Date.now();
   if(!force && code === lastCode && now - lastAt < 8000) return;
   lastCode = code; lastAt = now; busy = true;
@@ -553,6 +570,26 @@ function showBanner(kind, title, name, meta, undoRowId){
   const sc = $('scn'); sc.classList.remove('f-ok', 'f-warn', 'f-bad'); void sc.offsetWidth; sc.classList.add('f-' + kind);
 }
 function hideBanner(){ $('banner').className = ''; }
+
+/* ---------- popup เตือนสแกนซ้ำ ---------- */
+let dupOpen = false;
+function showDup(res){
+  const it = res.item;
+  const who = res.prev
+    ? '🕒 เช็คโดย <b>' + esc(res.prev.who || 'ไม่ระบุชื่อ') + '</b><br>เมื่อ ' + esc(res.prev.time)
+    : 'ℹ️ ไม่มีประวัติการสแกนในระบบ (ถูกติ๊กเช็คไว้ก่อนหน้านี้)';
+  $('dupBody').innerHTML = itemHtml(it) + '<div class="dupwho">' + who + '</div>' +
+    (res.note ? '<div class="info">' + esc(res.note) + '</div>' : '');
+  hideBanner();
+  dupOpen = true;
+  $('dupOv').classList.add('show');
+  beep(520, .16); setTimeout(() => beep(520, .16), 230); vib([200, 100, 200]);
+}
+function closeDup(){
+  $('dupOv').classList.remove('show');
+  dupOpen = false;
+  lastAt = Date.now();          // กัน QR เดิมที่ยังอยู่ในกรอบถูกสแกนซ้ำทันที
+}
 
 /* ---------- แสดงผล ---------- */
 function showCard(cls, icon, title, body){
@@ -584,8 +621,8 @@ function render(res, code){
     showBanner('ok', '✓ เช็คแล้ว', res.item.desc, [res.item.barcode, res.item.dept, res.item.location].filter(Boolean).join(' · '), res.item.row);
   }else if(res.status === 'ALREADY'){
     showCard('warn', '!', 'เช็คไปแล้ว', itemHtml(res.item) + note);
-    feedback('warn'); addRecent('warn', res.item.barcode || code, 'เช็คซ้ำ · ' + res.item.desc);
-    showBanner('warn', '! เช็คไปแล้วก่อนหน้านี้', res.item.desc, [res.item.barcode, res.item.dept, res.item.location].filter(Boolean).join(' · '));
+    addRecent('warn', res.item.barcode || code, 'เช็คซ้ำ · ' + res.item.desc);
+    showDup(res);
   }else if(res.status === 'NOT_FOUND'){
     showCard('bad', '✕', 'ไม่พบในทะเบียน', '<div class="name">' + esc(res.code) + '</div><div class="info">ไม่มีบาร์โค้ดนี้ในชีต (บันทึกไว้ใน ScanLog แล้ว)</div>');
     feedback('bad'); addRecent('bad', res.code, 'ไม่พบ');
