@@ -213,6 +213,7 @@
       <div class="frame" id="frame" hidden><i></i><i></i><i></i><i></i><div class="line"></div></div>
       <div class="tip" id="tip" hidden>ให้ QR / บาร์โค้ดอยู่ในกรอบและใหญ่เต็มกรอบ · ห่างประมาณ 15–25 ซม.</div>
       <div class="float" id="floatBtns" hidden>
+        <button class="fbtn" id="btnZoom" onclick="toggleZoom()" hidden>1×</button>
         <button class="fbtn" id="btnTorch" onclick="toggleTorch()" hidden>🔦</button>
         <button class="fbtn" onclick="stopCam()">✕</button>
       </div>
@@ -288,6 +289,7 @@
 
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const store = {
@@ -390,80 +392,178 @@ function showTab(t){
   window.scrollTo(0, 0);
 }
 
-/* ---------- กล้อง ---------- */
-function formats(){
+/* ---------- กล้อง (engine ใหม่) ----------
+   เครื่องที่มี BarcodeDetector (Chrome/Android) -> ใช้ตัวอ่านเนทีฟ เร็วและแม่นกว่ามาก
+   เครื่องที่ไม่มี (iOS Safari ฯลฯ)            -> อ่านเฉพาะพื้นที่กรอบด้วย jsQR + ZXing แบบสลับกัน
+   ทำงานตัวเดียวต่อรอบ ไม่แย่งกันบน main thread เหมือนเดิม */
+const WANT_NATIVE = ['qr_code','code_128','code_39','code_93','ean_13','ean_8','upc_a','itf','codabar','data_matrix'];
+let stream = null, vid = null, track = null, detector = null, zxReader = null, engine = '';
+let loopId = 0, zoomCap = null, zoomLv = 1;
+const jc = document.createElement('canvas');
+const jctx = jc.getContext('2d', { willReadFrequently: true });
+
+function formats(){   // ใช้กับ html5-qrcode ตอนอ่านจากรูปถ่าย
   const F = Html5QrcodeSupportedFormats;
   return [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX];
 }
-function readerCfg(){
-  return { fps: 15 };   // ไม่กำหนด qrbox = สแกนทั้งภาพ (อ่าน QR/บาร์โค้ดได้ทุกตำแหน่ง)
-}
 async function toggleCam(){ return scanning ? stopCam() : startCam(); }
+
 async function startCam(){
   try{ ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if(ac.resume) ac.resume(); }catch(e){}
   $('camMsg').hidden = true;
   $('photoBtn').classList.remove('pulse');
-  scanner = scanner || new Html5Qrcode('reader', { formatsToSupport: formats(), useBarCodeDetectorIfSupported: true, verbose: false });
 
-  // รวบรวมวิธีเปิดกล้องที่จะลองตามลำดับ
-  let cams = [];
-  try{ cams = await Html5Qrcode.getCameras(); }catch(e){}
-  const back = cams.find(c => /back|rear|environment|หลัง/i.test(c.label || '')) || (cams.length ? cams[cams.length - 1] : null);
-  const tries = [];
-  if(back) tries.push(back.id);
-  tries.push({ facingMode: 'environment' });
-  cams.forEach(c => { if(!back || c.id !== back.id) tries.push(c.id); });
-  tries.push({ facingMode: 'user' });
-
-  let lastErr = null;
-  for(const t of tries){
-    try{
-      await startWith(t);
-      scanning = true; jsTick = 0; $('dbg').hidden = false; startJsQR();
-      $('idle').hidden = true; $('frame').hidden = false; $('tip').hidden = false; $('floatBtns').hidden = false;
-      setupTorch();
-      return;
-    }catch(e){
-      lastErr = e;
-      if(/NotAllowed|Permission/i.test(String(e && (e.name || e)) + String(e && e.message))) break;
+  const tries = [
+    { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false },
+    { video: { facingMode: { ideal: 'environment' } }, audio: false },
+    { video: true, audio: false }
+  ];
+  let err = null;
+  stream = null;
+  for(const c of tries){
+    try{ stream = await navigator.mediaDevices.getUserMedia(c); break; }
+    catch(e){
+      err = e;
+      if(/NotAllowed|Permission|Security/i.test(String(e && (e.name || e)) + String(e && e.message))) break;
     }
   }
-  camError(lastErr, cams.length);
+  if(!stream){ camError(err, 0); return; }
+
+  vid = document.createElement('video');
+  vid.setAttribute('playsinline', ''); vid.setAttribute('webkit-playsinline', '');
+  vid.muted = true; vid.autoplay = true; vid.srcObject = stream;
+  $('reader').innerHTML = '';
+  $('reader').appendChild(vid);
+  try{ await vid.play(); }catch(e){}
+  track = stream.getVideoTracks()[0];
+
+  await tuneTrack();
+  await setupEngine();
+  scanning = true;
+  $('idle').hidden = true; $('frame').hidden = false; $('tip').hidden = false; $('floatBtns').hidden = false;
+  startLoop();
 }
-async function startWith(t){
-  const hi = { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } };
+
+/* โฟกัสต่อเนื่อง + ปุ่มซูม + ไฟฉาย */
+async function tuneTrack(){
+  zoomCap = null; zoomLv = 1; torch = null; torchOn = false;
+  $('btnZoom').hidden = true; $('btnTorch').hidden = true; $('btnTorch').classList.remove('on');
   try{
-    await scanner.start(t, Object.assign(readerCfg(), { videoConstraints: hi }), txt => handleCode(txt), () => {});
-  }catch(e){
-    if(/NotAllowed|Permission/i.test(String(e && (e.name || e)) + String(e && e.message))) throw e;
-    await scanner.start(t, readerCfg(), txt => handleCode(txt), () => {});
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if(caps.focusMode && caps.focusMode.indexOf('continuous') >= 0){
+      try{ await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); }catch(e){}
+    }
+    if(caps.zoom && caps.zoom.max >= 2){ zoomCap = caps.zoom; $('btnZoom').textContent = '1×'; $('btnZoom').hidden = false; }
+    if(caps.torch){ torch = true; $('btnTorch').hidden = false; }
+  }catch(e){}
+}
+async function toggleZoom(){
+  if(!zoomCap) return;
+  const lv = [1, 2, 3].filter(z => z <= zoomCap.max);
+  zoomLv = lv[(lv.indexOf(zoomLv) + 1) % lv.length];
+  try{ await track.applyConstraints({ advanced: [{ zoom: zoomLv }] }); $('btnZoom').textContent = zoomLv + '×'; }catch(e){}
+}
+async function toggleTorch(){
+  if(!torch) return;
+  try{ torchOn = !torchOn; await track.applyConstraints({ advanced: [{ torch: torchOn }] }); $('btnTorch').classList.toggle('on', torchOn); }
+  catch(e){ torchOn = false; }
+}
+
+async function setupEngine(){
+  detector = null; engine = 'jsQR+ZXing';
+  if('BarcodeDetector' in window){
+    try{
+      const sup = await BarcodeDetector.getSupportedFormats();
+      const f = WANT_NATIVE.filter(x => sup.indexOf(x) >= 0);
+      if(f.indexOf('qr_code') >= 0){ detector = new BarcodeDetector({ formats: f }); engine = 'native'; }
+    }catch(e){ detector = null; }
+  }
+  if(!detector && !zxReader && typeof ZXing !== 'undefined'){
+    try{
+      const BF = ZXing.BarcodeFormat, H = new Map();
+      H.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [BF.QR_CODE, BF.CODE_128, BF.CODE_39, BF.CODE_93, BF.EAN_13, BF.EAN_8, BF.UPC_A, BF.ITF, BF.CODABAR, BF.DATA_MATRIX]);
+      H.set(ZXing.DecodeHintType.TRY_HARDER, true);
+      zxReader = new ZXing.MultiFormatReader();
+      zxReader.setHints(H);
+    }catch(e){ zxReader = null; }
   }
 }
-/* ตัวอ่าน QR ตัวที่สอง (jsQR) ทำงานคู่กับ html5-qrcode บนวิดีโอเดียวกัน */
-let jsqrTimer = null, jsTick = 0;
-const jc = document.createElement('canvas');
-const jctx = jc.getContext('2d', { willReadFrequently: true });
-function startJsQR(){
-  stopJsQR();
-  jsqrTimer = setInterval(() => {
-    if(!scanning) return;
-    jsTick++;
-    if(jsTick % 5 === 0){ const vv = document.querySelector('#reader video'); $('dbg').textContent = 'v4 · jsQR ' + (typeof jsQR !== 'undefined' ? '✓' : '✗') + ' · ' + (vv ? vv.videoWidth + '×' + vv.videoHeight : '-') + ' · #' + jsTick; }
-    if(busy || typeof jsQR === 'undefined') return;
-    const v = document.querySelector('#reader video');
-    if(!v || !v.videoWidth) return;
-    try{
-      const sc = Math.min(1, 1280 / v.videoWidth);
-      const w = Math.round(v.videoWidth * sc), h = Math.round(v.videoHeight * sc);
-      jc.width = w; jc.height = h;
-      jctx.drawImage(v, 0, 0, w, h);
-      const img = jctx.getImageData(0, 0, w, h);
-      const r = jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
-      if(r && r.data) handleCode(r.data);
-    }catch(e){}
-  }, 180);
+
+/* พื้นที่กรอบบนภาพวิดีโอจริง (วิดีโอแสดงแบบ object-fit:cover และกรอบกว้าง 68% ของหน้าจอ) */
+function roiRect(full){
+  const vw = vid.videoWidth, vh = vid.videoHeight;
+  if(full) return { x: 0, y: 0, w: vw, h: vh };
+  const cw = vid.clientWidth || vw, ch = vid.clientHeight || vh;
+  const s = Math.max(cw / vw, ch / vh);
+  const side = (cw * 0.68) / s;
+  const w = Math.min(vw, side * 1.5), h = Math.min(vh, side * 1.25);
+  return { x: (vw - w) / 2, y: (vh - h) / 2, w: w, h: h };
 }
-function stopJsQR(){ if(jsqrTimer){ clearInterval(jsqrTimer); jsqrTimer = null; } }
+
+function fallbackRead(tick){
+  const full = tick % 4 === 0;                     // ทุก 4 รอบอ่านทั้งภาพ เผื่อโค้ดอยู่นอกกรอบ
+  const r = roiRect(full);
+  const sc = Math.min(1, (full ? 960 : 800) / Math.max(r.w, r.h));
+  const w = Math.max(1, Math.round(r.w * sc)), h = Math.max(1, Math.round(r.h * sc));
+  jc.width = w; jc.height = h;
+  jctx.drawImage(vid, r.x, r.y, r.w, r.h, 0, 0, w, h);
+  if(typeof jsQR !== 'undefined'){
+    const img = jctx.getImageData(0, 0, w, h);
+    const q = jsQR(img.data, w, h, { inversionAttempts: tick % 3 === 0 ? 'attemptBoth' : 'dontInvert' });
+    if(q && q.data) return q.data;
+  }
+  if(zxReader && tick % 2 === 0){                  // ZXing อ่านบาร์โค้ด 1 มิติได้ด้วย
+    try{
+      const src = new ZXing.HTMLCanvasElementLuminanceSource(jc);
+      const res = zxReader.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(src)));
+      if(res) return res.getText();
+    }catch(e){}
+  }
+  return null;
+}
+
+function startLoop(){
+  const id = ++loopId;
+  let tick = 0, n = 0, t0 = performance.now();
+  const step = async () => {
+    if(id !== loopId || !scanning) return;
+    let delay = 25;
+    try{
+      if(busy || dupOpen || !vid || vid.readyState < 2 || !vid.videoWidth){
+        delay = 120;
+      }else{
+        tick++;
+        let txt = null;
+        if(detector){
+          const r = await detector.detect(vid);
+          if(r && r.length) txt = r[0].rawValue;
+        }else{
+          txt = fallbackRead(tick);
+        }
+        n++;
+        if(txt) handleCode(txt);
+      }
+    }catch(e){}
+    if(n && n % 10 === 0){
+      const d = $('dbg');
+      if(d){ d.textContent = engine + ' · ' + (vid ? vid.videoWidth + '×' + vid.videoHeight : '-') + ' · ' + (n / ((performance.now() - t0) / 1000)).toFixed(0) + ' fps'; }
+    }
+    setTimeout(step, delay);
+  };
+  const d = $('dbg'); if(d) d.hidden = false;
+  step();
+}
+
+async function stopCam(){
+  loopId++; scanning = false;
+  try{ if(stream) stream.getTracks().forEach(t => t.stop()); }catch(e){}
+  stream = null; track = null; vid = null; torch = null; torchOn = false; zoomCap = null;
+  $('reader').innerHTML = '';
+  const d = $('dbg'); if(d) d.hidden = true;
+  $('idle').hidden = false; $('frame').hidden = true; $('tip').hidden = true; $('floatBtns').hidden = true;
+  $('btnTorch').hidden = true; $('btnTorch').classList.remove('on'); $('btnZoom').hidden = true;
+}
+
 async function jsqrFromFile(file){
   const bmp = await createImageBitmap(file);
   for(const max of [1600, 1000, 2400]){
@@ -475,24 +575,7 @@ async function jsqrFromFile(file){
   }
   return null;
 }
-async function stopCam(){
-  try{ await scanner.stop(); }catch(e){}
-  try{ scanner.clear(); }catch(e){}
-  stopJsQR(); $('dbg').hidden = true; scanning = false; torch = null; torchOn = false;
-  $('idle').hidden = false; $('frame').hidden = true; $('tip').hidden = true; $('floatBtns').hidden = true;
-  $('btnTorch').hidden = true; $('btnTorch').classList.remove('on');
-}
-function setupTorch(){
-  try{
-    const t = scanner.getRunningTrackCameraCapabilities().torchFeature();
-    if(t && t.isSupported()){ torch = t; $('btnTorch').hidden = false; }
-  }catch(e){}
-}
-async function toggleTorch(){
-  if(!torch) return;
-  try{ torchOn = !torchOn; await torch.apply(torchOn); $('btnTorch').classList.toggle('on', torchOn); }
-  catch(e){ torchOn = false; }
-}
+
 function camError(e, nCams){
   const s = String(e && (e.name || '')) + ' ' + String(e && (e.message || e));
   let why;
