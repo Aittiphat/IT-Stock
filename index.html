@@ -60,12 +60,13 @@
   /* ---------- Scanner ---------- */
   .scanner{position:relative;border-radius:20px;overflow:hidden;background:#0b1220;margin-bottom:14px;box-shadow:var(--shadow)}
   #reader{width:100%}
-  #reader video{width:100%!important;display:block}
+  #reader video{width:100%!important;display:block;max-height:62vh;object-fit:cover}
   #reader #qr-shaded-region{display:none!important}
   .idle{padding:34px 20px;text-align:center;color:#cbd5e1;background:radial-gradient(circle at 50% 0%,#1e293b,#0b1220)}
   .idle .cam{width:76px;height:76px;margin:0 auto 12px;border-radius:50%;background:rgba(59,130,246,.18);display:grid;place-items:center;font-size:34px}
   .idle p{margin:0 0 16px;font-size:14px}
-  .frame{position:absolute;left:6%;right:6%;top:30%;height:40%;pointer-events:none}
+  .frame{position:absolute;left:50%;top:50%;width:68%;aspect-ratio:1/1;transform:translate(-50%,-50%);pointer-events:none}
+  .tip{position:absolute;left:0;right:0;bottom:12px;text-align:center;color:#fff;font-size:13px;text-shadow:0 1px 4px #000;pointer-events:none}
   .frame i{position:absolute;width:26px;height:26px;border:4px solid #fff;border-radius:6px}
   .frame i:nth-child(1){left:0;top:0;border-right:0;border-bottom:0}
   .frame i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0}
@@ -189,6 +190,7 @@
         <button class="btn lg" onclick="toggleCam()">เริ่มสแกน</button>
       </div>
       <div class="frame" id="frame" hidden><i></i><i></i><i></i><i></i><div class="line"></div></div>
+      <div class="tip" id="tip" hidden>ให้ QR / บาร์โค้ดอยู่ในกรอบและใหญ่เต็มกรอบ · ห่างประมาณ 15–25 ซม.</div>
       <div class="float" id="floatBtns" hidden>
         <button class="fbtn" id="btnTorch" onclick="toggleTorch()" hidden>🔦</button>
         <button class="fbtn" onclick="stopCam()">✕</button>
@@ -362,7 +364,7 @@ function formats(){
   return [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.ITF, F.CODABAR, F.QR_CODE, F.DATA_MATRIX];
 }
 function readerCfg(){
-  return { fps: 12, aspectRatio: 1.3333, qrbox: (w, h) => ({ width: Math.floor(w * 0.88), height: Math.max(60, Math.floor(h * 0.4)) }) };
+  return { fps: 15 };   // ไม่กำหนด qrbox = สแกนทั้งภาพ (อ่าน QR/บาร์โค้ดได้ทุกตำแหน่ง)
 }
 async function toggleCam(){ return scanning ? stopCam() : startCam(); }
 async function startCam(){
@@ -383,9 +385,9 @@ async function startCam(){
   let lastErr = null;
   for(const t of tries){
     try{
-      await scanner.start(t, readerCfg(), txt => handleCode(txt), () => {});
+      await startWith(t);
       scanning = true;
-      $('idle').hidden = true; $('frame').hidden = false; $('floatBtns').hidden = false;
+      $('idle').hidden = true; $('frame').hidden = false; $('tip').hidden = false; $('floatBtns').hidden = false;
       setupTorch();
       return;
     }catch(e){
@@ -395,11 +397,20 @@ async function startCam(){
   }
   camError(lastErr, cams.length);
 }
+async function startWith(t){
+  const hi = { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } };
+  try{
+    await scanner.start(t, Object.assign(readerCfg(), { videoConstraints: hi }), txt => handleCode(txt), () => {});
+  }catch(e){
+    if(/NotAllowed|Permission/i.test(String(e && (e.name || e)) + String(e && e.message))) throw e;
+    await scanner.start(t, readerCfg(), txt => handleCode(txt), () => {});
+  }
+}
 async function stopCam(){
   try{ await scanner.stop(); }catch(e){}
   try{ scanner.clear(); }catch(e){}
   scanning = false; torch = null; torchOn = false;
-  $('idle').hidden = false; $('frame').hidden = true; $('floatBtns').hidden = true;
+  $('idle').hidden = false; $('frame').hidden = true; $('tip').hidden = true; $('floatBtns').hidden = true;
   $('btnTorch').hidden = true; $('btnTorch').classList.remove('on');
 }
 function setupTorch(){
