@@ -256,6 +256,7 @@
 <div id="fileReader" hidden></div>
 
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const store = {
@@ -386,7 +387,7 @@ async function startCam(){
   for(const t of tries){
     try{
       await startWith(t);
-      scanning = true;
+      scanning = true; startJsQR();
       $('idle').hidden = true; $('frame').hidden = false; $('tip').hidden = false; $('floatBtns').hidden = false;
       setupTorch();
       return;
@@ -406,10 +407,43 @@ async function startWith(t){
     await scanner.start(t, readerCfg(), txt => handleCode(txt), () => {});
   }
 }
+/* ตัวอ่าน QR ตัวที่สอง (jsQR) ทำงานคู่กับ html5-qrcode บนวิดีโอเดียวกัน */
+let jsqrTimer = null;
+const jc = document.createElement('canvas');
+const jctx = jc.getContext('2d', { willReadFrequently: true });
+function startJsQR(){
+  stopJsQR();
+  jsqrTimer = setInterval(() => {
+    if(!scanning || busy || typeof jsQR === 'undefined') return;
+    const v = document.querySelector('#reader video');
+    if(!v || !v.videoWidth) return;
+    try{
+      const sc = Math.min(1, 1280 / v.videoWidth);
+      const w = Math.round(v.videoWidth * sc), h = Math.round(v.videoHeight * sc);
+      jc.width = w; jc.height = h;
+      jctx.drawImage(v, 0, 0, w, h);
+      const img = jctx.getImageData(0, 0, w, h);
+      const r = jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
+      if(r && r.data) handleCode(r.data);
+    }catch(e){}
+  }, 180);
+}
+function stopJsQR(){ if(jsqrTimer){ clearInterval(jsqrTimer); jsqrTimer = null; } }
+async function jsqrFromFile(file){
+  const bmp = await createImageBitmap(file);
+  for(const max of [1600, 1000, 2400]){
+    const sc = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const w = Math.round(bmp.width * sc), h = Math.round(bmp.height * sc);
+    jc.width = w; jc.height = h; jctx.drawImage(bmp, 0, 0, w, h);
+    const r = jsQR(jctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'attemptBoth' });
+    if(r && r.data) return r.data;
+  }
+  return null;
+}
 async function stopCam(){
   try{ await scanner.stop(); }catch(e){}
   try{ scanner.clear(); }catch(e){}
-  scanning = false; torch = null; torchOn = false;
+  stopJsQR(); scanning = false; torch = null; torchOn = false;
   $('idle').hidden = false; $('frame').hidden = true; $('tip').hidden = true; $('floatBtns').hidden = true;
   $('btnTorch').hidden = true; $('btnTorch').classList.remove('on');
 }
@@ -448,6 +482,7 @@ async function decodeImage(file){
       if(r && r.length) return r[0].rawValue;
     }catch(e){}
   }
+  try{ const q = await jsqrFromFile(file); if(q) return q; }catch(e){}
   const h = new Html5Qrcode('fileReader', { formatsToSupport: formats(), useBarCodeDetectorIfSupported: true, verbose: false });
   try{ return await h.scanFile(file, false); }
   finally{ try{ h.clear(); }catch(e){} }
@@ -477,7 +512,7 @@ async function handleCode(raw, force){
   const code = String(raw || '').trim();
   if(!code || busy) return;
   const now = Date.now();
-  if(!force && code === lastCode && now - lastAt < 3000) return;
+  if(!force && code === lastCode && now - lastAt < 8000) return;
   lastCode = code; lastAt = now; busy = true;
   try{
     render(await api('apiScan', code, $('who').value.trim(), PIN), code);
