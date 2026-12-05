@@ -72,7 +72,7 @@
   .frame i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0}
   .frame i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0}
   .frame i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0}
-  .frame .line{position:absolute;left:4%;right:4%;height:2px;background:#f43f5e;box-shadow:0 0 10px #f43f5e;animation:scan 1.8s ease-in-out infinite}
+  .frame .line{position:absolute;left:8%;right:8%;top:50%;height:1px;margin-top:-.5px;background:rgba(244,63,94,.55)}
   @keyframes scan{0%{top:6%}50%{top:92%}100%{top:6%}}
   .float{position:absolute;top:10px;right:10px;display:flex;gap:8px}
   .fbtn{width:42px;height:42px;border-radius:50%;background:rgba(15,23,42,.65);color:#fff;font-size:18px;backdrop-filter:blur(6px)}
@@ -453,15 +453,21 @@ async function tuneTrack(){
     if(caps.focusMode && caps.focusMode.indexOf('continuous') >= 0){
       try{ await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); }catch(e){}
     }
-    if(caps.zoom && caps.zoom.max >= 2){ zoomCap = caps.zoom; $('btnZoom').textContent = '1×'; $('btnZoom').hidden = false; }
+    if(caps.zoom && caps.zoom.max >= 2){
+      zoomCap = caps.zoom;
+      const want = parseInt(store.get('zoom'), 10) || 2;           // เริ่มที่ 2× (ค่าที่ใช้แล้วอ่านดีที่สุด) จำค่าที่เลือกล่าสุด
+      const z = Math.min(Math.max(want, zoomCap.min || 1), zoomCap.max);
+      try{ await track.applyConstraints({ advanced: [{ zoom: z }] }); zoomLv = z; }catch(e){ zoomLv = 1; }
+      $('btnZoom').textContent = zoomLv + '×'; $('btnZoom').hidden = false;
+    }
     if(caps.torch){ torch = true; $('btnTorch').hidden = false; }
   }catch(e){}
 }
 async function toggleZoom(){
   if(!zoomCap) return;
-  const lv = [1, 2, 3].filter(z => z <= zoomCap.max);
+  const lv = [1, 2, 3].filter(z => z <= zoomCap.max && z >= (zoomCap.min || 1));
   zoomLv = lv[(lv.indexOf(zoomLv) + 1) % lv.length];
-  try{ await track.applyConstraints({ advanced: [{ zoom: zoomLv }] }); $('btnZoom').textContent = zoomLv + '×'; }catch(e){}
+  try{ await track.applyConstraints({ advanced: [{ zoom: zoomLv }] }); $('btnZoom').textContent = zoomLv + '×'; store.set('zoom', String(zoomLv)); }catch(e){}
 }
 async function toggleTorch(){
   if(!torch) return;
