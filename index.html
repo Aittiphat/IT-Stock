@@ -334,7 +334,10 @@ const itemsByRow = {};
 const recent = [];
 let pending = [];
 
-let API_URL = (store.get('apiUrl') || '').trim();
+// ▼▼ วาง Web app URL จาก Apps Script (ลงท้าย /exec) ในเครื่องหมายคำพูดด้านล่าง แล้วทุกเครื่องจะใช้ได้ทันที ไม่ต้องตั้งค่าเอง ▼▼
+const DEFAULT_API_URL = '';   // เช่น 'https://script.google.com/macros/s/AKfycbziY9I2k7_bpCynt-2nCSynuelyQ9yjXblABo-kan0K_goOcFmLyxcPQQjXmSfSZ3y-/exec'
+// ▲▲ ถ้าเว้นว่าง แอปจะขอให้วางลิงก์ครั้งแรกในแต่ละเครื่องเหมือนเดิม ▲▲
+let API_URL = (DEFAULT_API_URL || store.get('apiUrl') || '').trim();
 async function api(fn, ...args){
   const u = API_URL + (API_URL.includes('?') ? '&' : '?') + 'fn=' + encodeURIComponent(fn) + '&args=' + encodeURIComponent(JSON.stringify(args));
   let r;
