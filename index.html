@@ -198,6 +198,7 @@
   .choices{max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:8px;-webkit-overflow-scrolling:touch}
   .choice{display:flex;justify-content:space-between;align-items:center;gap:8px;text-align:left;padding:13px 14px;border-radius:14px;background:var(--chip);border:1.5px solid transparent;font-size:15px}
   .choice.on{border-color:var(--pri);background:var(--surface);color:var(--pri);font-weight:600}
+  .choice span small{display:block;font-weight:400;color:var(--muted);font-size:12.5px;margin-top:1px}
   .choice:active{transform:scale(.99)}
   .ov .card{width:100%;max-width:350px;margin:0;border-radius:28px;animation:pop .22s ease-out}
   #toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top,0px));transform:translate(-50%,-14px);background:rgba(11,19,36,.92);color:#fff;padding:10px 18px;border-radius:99px;font-size:14px;z-index:40;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;backdrop-filter:blur(8px);box-shadow:0 10px 30px -8px rgba(0,0,0,.5);max-width:90%;text-align:center}
@@ -415,7 +416,6 @@ async function refreshStats(){
 }
 function setStats(s){
   if(!s) return;
-  if(s.depts) deptList = s.depts;
   $('ringFg').style.strokeDashoffset = (326.7 * (1 - s.pct)).toFixed(1);
   $('pct').textContent = (s.pct * 100).toFixed(0) + '%';
   $('kChk').textContent = s.checked; $('kPen').textContent = s.pending; $('kTot').textContent = s.total;
@@ -433,47 +433,65 @@ function showTab(t){
 }
 
 
-/* ---------- แก้ไขแผนก (เลือกจากลิสต์) ---------- */
-let deptList = [], editRow = null, deptSel = '';
-function deptBtn(it){ return '<button class="btn sm sec" onclick="editDept(' + it.row + ')">✏️ แก้แผนก</button>'; }
-function deptChoices(){
-  const cur = (itemsByRow[editRow] || {}).dept || '';
-  const list = deptList.slice();
-  if(cur && list.indexOf(cur) < 0) list.unshift(cur);
-  return list;
+/* ---------- แก้ไขแผนก / ที่ตั้ง (เลือกจากชีต Department) ---------- */
+let deptOpts = [], deptLoaded = false, deptFail = false, deptShown = [], deptSel = -1, selKey = '', editRow = null;
+function deptBtn(it){ return '<button class="btn sm sec" onclick="editDept(' + it.row + ')">✏️ แก้แผนก / ที่ตั้ง</button>'; }
+function optKey(o){ return o.dept + '|' + (o.location || ''); }
+function buildView(){
+  const it = itemsByRow[editRow] || {};
+  const list = deptOpts.slice();
+  let idx = list.findIndex(o => o.dept === it.dept && (o.location || '') === (it.location || ''));
+  if(idx < 0) idx = list.findIndex(o => o.dept === it.dept);
+  if(idx < 0 && it.dept){ list.unshift({ dept: it.dept, location: it.location || '', current: true }); idx = 0; }
+  return { list: list, idx: idx };
 }
-function drawChoices(){
-  const list = deptChoices();
-  $('deptChoices').innerHTML = list.map((d, i) =>
-    '<button class="choice' + (d === deptSel ? ' on' : '') + '" onclick="pickDept(' + i + ')"><span>' + esc(d) + '</span><b>' + (d === deptSel ? '✓' : '') + '</b></button>'
-  ).join('') || '<div class="empty">ไม่พบรายชื่อแผนก</div>';
+function rebuildChoices(){
+  const v = buildView();
+  deptShown = v.list;
+  let i = selKey ? deptShown.findIndex(o => optKey(o) === selKey) : v.idx;
+  deptSel = i; selKey = i >= 0 ? optKey(deptShown[i]) : '';
+  $('deptChoices').innerHTML = deptShown.map((o, k) =>
+    '<button class="choice' + (k === deptSel ? ' on' : '') + '" onclick="pickDept(' + k + ')"><span>' + esc(o.dept) +
+    (o.location ? '<small>📍 ' + esc(o.location) + '</small>' : '') + '</span><b>' + (k === deptSel ? '✓' : '') + '</b></button>'
+  ).join('') + (!deptLoaded && !deptFail ? '<div class="empty">กำลังโหลดรายการแผนก…</div>' : '');
 }
-function pickDept(i){ deptSel = deptChoices()[i] || ''; $('deptErr').textContent = ''; drawChoices(); }
+function pickDept(k){ if(!deptShown[k]) return; deptSel = k; selKey = optKey(deptShown[k]); $('deptErr').textContent = ''; rebuildChoices(); }
+async function loadDepts(){
+  try{
+    const r = await api('apiDepartments', PIN);
+    deptOpts = (r && r.items) || []; deptLoaded = true; deptFail = false;
+    if($('deptOv').classList.contains('show')){ $('deptErr').textContent = ''; rebuildChoices(); }
+  }catch(e){
+    if(!deptLoaded){ deptFail = true; $('deptErr').textContent = 'โหลดรายการแผนกไม่ได้: ' + e.message + ' (ต้อง Deploy Code.gs เวอร์ชันใหม่)'; rebuildChoices(); }
+  }
+}
 function editDept(row){
   const it = itemsByRow[row]; if(!it) return;
-  editRow = row; deptSel = it.dept || '';
+  editRow = row; selKey = '';
   $('deptName').textContent = it.desc || it.barcode || '';
-  $('deptCur').textContent = it.dept || '(ไม่ระบุ)';
+  $('deptCur').textContent = [it.dept || '(ไม่ระบุ)', it.location].filter(Boolean).join(' · ');
   $('deptErr').textContent = '';
-  drawChoices();
+  rebuildChoices();
   $('deptOv').classList.add('show');
   setTimeout(() => { const o = $('deptChoices').querySelector('.on'); if(o) o.scrollIntoView({ block: 'center' }); }, 60);
+  loadDepts();                                       // โหลด/รีเฟรชรายชื่อจากชีต Department
 }
 function closeDept(){ $('deptOv').classList.remove('show'); }
 async function saveDept(){
   const it = itemsByRow[editRow]; if(!it){ closeDept(); return; }
-  const nv = deptSel;
-  if(nv === (it.dept || '')){ closeDept(); return; }
-  if(!nv){ $('deptErr').textContent = 'กรุณาเลือกแผนก'; return; }
+  const o = deptShown[deptSel];
+  if(!o){ $('deptErr').textContent = 'กรุณาเลือกแผนก'; return; }
+  if(o.dept === (it.dept || '') && (o.location || '') === (it.location || '')){ closeDept(); return; }
   const btn = $('deptSave'); btn.disabled = true; btn.textContent = 'กำลังบันทึก…';
   try{
-    const r = await api('apiSetDept', it.row, it.sig, nv, $('who').value.trim(), PIN);
+    const r = await api('apiSetDept', it.row, it.sig, o.dept, o.location || '', $('who').value.trim(), PIN);
     setStats(r.stats);
     itemsByRow[r.item.row] = r.item;
-    pending.forEach(p => { if(p.row === r.item.row) p.dept = r.item.dept; });
+    pending.forEach(p => { if(p.row === r.item.row){ p.dept = r.item.dept; p.location = r.item.location; } });
     document.querySelectorAll('[data-dept-row="' + r.item.row + '"]').forEach(e => { e.textContent = '🏢 ' + r.item.dept; });
+    document.querySelectorAll('[data-loc-row="' + r.item.row + '"]').forEach(e => { e.textContent = '📍 ' + r.item.location; });
     closeDept();
-    toast('แก้แผนกเป็น "' + r.item.dept + '" แล้ว');
+    toast('บันทึกลงชีตแล้ว: ' + r.item.dept + (r.item.location ? ' · ' + r.item.location : ''));
     if($('panePend') && !$('panePend').hidden) renderPending();
   }catch(e){ $('deptErr').textContent = e.message; }
   finally{ btn.disabled = false; btn.textContent = 'บันทึก'; }
@@ -789,7 +807,7 @@ function itemHtml(it){
   if(it.serial) chips.push('<span class="chip mono">S/N ' + esc(it.serial) + '</span>');
   if(it.type) chips.push('<span class="chip">' + esc(it.type) + '</span>');
   chips.push('<span class="chip" data-dept-row="' + it.row + '">🏢 ' + esc(it.dept || 'ไม่ระบุแผนก') + '</span>');
-  if(it.location) chips.push('<span class="chip">📍 ' + esc(it.location) + '</span>');
+  if(it.location) chips.push('<span class="chip" data-loc-row="' + it.row + '">📍 ' + esc(it.location) + '</span>');
   if(it.owner) chips.push('<span class="chip">👤 ' + esc(it.owner) + '</span>');
   if(it.status === 'Disable') chips.push('<span class="chip dis">Disable</span>');
   return '<div class="name">' + esc(it.desc || '(ไม่มีชื่อ)') + '</div><div class="chips">' + chips.join('') + '</div>';
