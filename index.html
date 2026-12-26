@@ -1,10 +1,11 @@
 <!DOCTYPE html>
 <html lang="th">
 <head>
-<base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1f3a7c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <title>ตรวจนับทรัพย์สิน</title>
 <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -210,7 +211,7 @@
   <div class="top-row">
     <div class="brand">
       <div class="logo">📦</div>
-      <div style="min-width:0"><div class="ttl">ตรวจนับทรัพย์สิน</div><div class="sub" id="sync">กำลังเชื่อมต่อ…</div></div>
+      <div style="min-width:0"><div class="ttl">ตรวจนับทรัพย์สิน</div><div class="sub" id="sync" ondblclick="store.set('apiUrl','');location.reload()" title="ดับเบิลแตะเพื่อเปลี่ยนลิงก์">กำลังเชื่อมต่อ…</div></div>
     </div>
     <label class="who">👤<input id="who" type="text" placeholder="ชื่อผู้ตรวจ" maxlength="30"></label>
   </div>
@@ -230,7 +231,8 @@
 <main>
   <!-- ===== สแกน ===== -->
   <section id="paneScan">
-    <div class="scanner">
+    <div class="scanner" id="scn">
+      <div id="dbg" hidden></div>
       <div id="reader"></div>
       <div class="idle" id="idle">
         <div class="cam"><svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg></div>
@@ -292,6 +294,25 @@
     <div id="pinErr" class="note" style="color:var(--bad)"></div>
   </div>
 </div>
+<div class="ov" id="urlOv">
+  <div class="card">
+    <div class="h">🔗 ตั้งค่าครั้งแรก</div>
+    <div class="note" style="margin:0 0 8px">วาง Web app URL จาก Apps Script (ลงท้ายด้วย /exec)</div>
+    <div class="field" style="margin:6px 0 10px"><input id="urlIn" type="text" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" autocapitalize="off"></div>
+    <button class="btn full" onclick="submitUrl()">บันทึก</button>
+    <div id="urlErr" class="note" style="color:var(--bad)"></div>
+  </div>
+</div>
+<div class="ov" id="dupOv">
+  <div class="card dup">
+    <div class="dupico">⚠️</div>
+    <div class="dupt">เช็คไปแล้ว!</div>
+    <div class="dups">รายการนี้ถูกตรวจนับแล้ว ระบบไม่บันทึกซ้ำ</div>
+    <div id="dupBody"></div>
+    <button class="btn full" onclick="closeDup()">รับทราบ</button>
+  </div>
+</div>
+<div id="banner" onclick="hideBanner()"></div>
 <div class="ov" id="deptOv" onclick="if(event.target===this)closeDept()">
   <div class="card">
     <div class="h">✏️ แก้ไขแผนก</div>
@@ -317,17 +338,20 @@ const store = {
 let PIN = store.get('pin') || '';
 let scanner = null, scanning = false, busy = false, lastCode = '', lastAt = 0, torch = null, torchOn = false;
 const itemsByRow = {};
-let dupOpen = false;
 const recent = [];
 let pending = [];
 
-function api(fn, ...args){
-  return new Promise((resolve, reject) => {
-    google.script.run
-      .withSuccessHandler(resolve)
-      .withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))))
-      [fn](...args);
-  });
+let API_URL = (store.get('apiUrl') || '').trim();
+async function api(fn, ...args){
+  const u = API_URL + (API_URL.includes('?') ? '&' : '?') + 'fn=' + encodeURIComponent(fn) + '&args=' + encodeURIComponent(JSON.stringify(args));
+  let r;
+  try{ r = await fetch(u, { method: 'GET', redirect: 'follow' }); }
+  catch(e){ throw new Error('เชื่อมต่อ Apps Script ไม่ได้ — ตรวจว่า Deploy เป็น "Anyone" และลิงก์ถูกต้อง'); }
+  let j;
+  try{ j = await r.json(); }
+  catch(e){ throw new Error('Apps Script ตอบกลับผิดรูปแบบ — ตรวจว่า Access = Anyone และ Deploy เวอร์ชันล่าสุดแล้ว'); }
+  if(!j.ok) throw new Error(j.error || 'เกิดข้อผิดพลาด');
+  return j.data;
 }
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(t){ const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => e.classList.remove('show'), 2200); }
@@ -350,13 +374,20 @@ function feedback(k){
 }
 
 /* ---------- เริ่มต้น ---------- */
+function submitUrl(){
+  const v = $('urlIn').value.trim();
+  if(!/^https:\/\/script\.google\.com\/.+\/exec/.test(v)){ $('urlErr').textContent = 'ลิงก์ต้องขึ้นต้นด้วย https://script.google.com/ และลงท้าย /exec'; return; }
+  store.set('apiUrl', v); API_URL = v; $('urlOv').classList.remove('show'); init();
+}
 async function init(){
+  if(!API_URL){ $('urlOv').classList.add('show'); return; }
+  if(!init._d){ init._d = 1;
   $('who').value = store.get('who') || '';
   $('who').addEventListener('change', () => store.set('who', $('who').value.trim()));
   $('manual').addEventListener('keydown', e => { if(e.key === 'Enter') submitManual(); });
   $('q').addEventListener('input', renderPending);
   $('dept').addEventListener('change', renderPending);
-  $('file').addEventListener('change', onFile);
+  $('file').addEventListener('change', onFile); }
   try{
     const cfg = await api('apiConfig');
     if(cfg.pinRequired){
@@ -691,7 +722,7 @@ function submitManual(){
 }
 async function handleCode(raw, force){
   const code = String(raw || '').trim();
-  if(!code || busy) return;
+  if(!code || busy || dupOpen) return;
   const now = Date.now();
   if(!force && code === lastCode && now - lastAt < 8000) return;
   lastCode = code; lastAt = now; busy = true;
@@ -705,7 +736,42 @@ async function handleCode(raw, force){
   }catch(e){
     showCard('bad', '!', 'เกิดข้อผิดพลาด', '<div class="info">' + esc(e.message) + '</div>');
     feedback('bad');
+    showBanner('bad', '⚠️ เกิดข้อผิดพลาด', '', e.message);
   }finally{ busy = false; lastAt = Date.now(); }
+}
+
+/* ---------- แถบแจ้งผลทับหน้ากล้อง ---------- */
+let bannerT = null;
+function showBanner(kind, title, name, meta, undoRowId){
+  const b = $('banner');
+  b.className = 'show ' + kind;
+  b.innerHTML = '<div class="bt">' + title + '</div>' + (name ? '<div class="bn">' + esc(name) + '</div>' : '') +
+    (meta ? '<div class="bm">' + esc(meta) + '</div>' : '') +
+    (undoRowId ? '<button onclick="event.stopPropagation();undoRow(' + undoRowId + ');hideBanner()">↩ ยกเลิกการเช็ค</button>' : '');
+  clearTimeout(bannerT); bannerT = setTimeout(hideBanner, kind === 'bad' ? 6000 : 4500);
+  const sc = $('scn'); sc.classList.remove('f-ok', 'f-warn', 'f-bad'); void sc.offsetWidth; sc.classList.add('f-' + kind);
+}
+function hideBanner(){ $('banner').className = ''; }
+
+/* ---------- popup เตือนสแกนซ้ำ ---------- */
+let dupOpen = false;
+function showDup(res){
+  const it = res.item;
+  const who = res.prev
+    ? '🕒 เช็คโดย <b>' + esc(res.prev.who || 'ไม่ระบุชื่อ') + '</b><br>เมื่อ ' + esc(res.prev.time)
+    : 'ℹ️ ไม่มีประวัติการสแกนในระบบ (ถูกติ๊กเช็คไว้ก่อนหน้านี้)';
+  $('dupBody').innerHTML = itemHtml(it) + '<div class="dupwho">' + who + '</div>' +
+    (res.note ? '<div class="info">' + esc(res.note) + '</div>' : '') +
+    '<div class="acts" style="justify-content:center">' + deptBtn(it) + '</div>';
+  hideBanner();
+  dupOpen = true;
+  $('dupOv').classList.add('show');
+  beep(520, .16); setTimeout(() => beep(520, .16), 230); vib([200, 100, 200]);
+}
+function closeDup(){
+  $('dupOv').classList.remove('show');
+  dupOpen = false;
+  lastAt = Date.now();          // กัน QR เดิมที่ยังอยู่ในกรอบถูกสแกนซ้ำทันที
 }
 
 /* ---------- แสดงผล ---------- */
@@ -736,16 +802,21 @@ function render(res, code){
       (res.item.status === 'Disable' ? '<div class="info">⚠️ ทรัพย์นี้สถานะ Disable</div>' : '') +
       '<div class="acts"><button class="btn sm red" onclick="undoRow(' + res.item.row + ')">↩ ยกเลิกการเช็ค</button>' + deptBtn(res.item) + '</div>');
     feedback('ok'); addRecent('ok', res.item.barcode || code, res.item.desc);
+    showBanner('ok', '✓ เช็คแล้ว', res.item.desc, [res.item.barcode, res.item.serial ? 'S/N ' + res.item.serial : '', res.item.dept, res.item.location].filter(Boolean).join(' · '), res.item.row);
   }else if(res.status === 'ALREADY'){
     showCard('warn', '!', 'เช็คไปแล้ว', itemHtml(res.item) + note + '<div class="acts">' + deptBtn(res.item) + '</div>');
-    feedback('warn'); addRecent('warn', res.item.barcode || code, 'เช็คซ้ำ · ' + res.item.desc);
+    addRecent('warn', res.item.barcode || code, 'เช็คซ้ำ · ' + res.item.desc);
+    showDup(res);
   }else if(res.status === 'NOT_FOUND'){
     showCard('bad', '✕', 'ไม่พบในทะเบียน', '<div class="name">' + esc(res.code) + '</div><div class="info">ไม่มีบาร์โค้ดนี้ในชีต (บันทึกไว้ใน ScanLog แล้ว)</div>');
     feedback('bad'); addRecent('bad', res.code, 'ไม่พบ');
+    showBanner('bad', '✕ ไม่พบในทะเบียน', res.code, 'ไม่มีรหัสนี้ในชีต');
   }else if(res.status === 'MULTI'){
     const list = res.items.map(it => '<div class="opt"><div>' + itemHtml(it) + '<div class="info">แถว ' + it.row + '</div></div><button class="btn sm" onclick="pick(' + it.row + ')">เลือก</button></div>').join('');
     showCard('warn', '!', 'พบโค้ดซ้ำ เลือกรายการที่ถูกต้อง', list);
     feedback('warn');
+    if(scanning) stopCam();
+    $('result').scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 }
 async function pick(row){
@@ -762,6 +833,7 @@ async function undoRow(row){
     setStats(r.stats);
     showCard('warn', '↩', 'ยกเลิกการเช็คแล้ว', itemHtml(r.item));
     addRecent('warn', it.barcode, 'ยกเลิก · ' + it.desc);
+    showBanner('warn', '↩ ยกเลิกการเช็คแล้ว', it.desc, it.barcode);
   }catch(e){ showCard('bad', '!', 'ผิดพลาด', '<div class="info">' + esc(e.message) + '</div>'); }
 }
 function addRecent(kind, code, text){
