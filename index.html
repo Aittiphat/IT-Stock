@@ -326,10 +326,28 @@
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+// จำค่าไว้ 2 ชั้น: localStorage + cookie (บางเครื่อง/บางเบราว์เซอร์ล้าง localStorage ทุกครั้งที่ปิดแอป)
 const store = {
-  get(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } },
-  set(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
+  get(k){
+    let v = null;
+    try{ v = localStorage.getItem(k); }catch(e){}
+    if(v) return v;
+    const m = document.cookie.match(new RegExp('(?:^|; )ascan_' + k + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : null;
+  },
+  set(k,v){
+    try{ localStorage.setItem(k,v); }catch(e){}
+    try{ document.cookie = 'ascan_' + k + '=' + encodeURIComponent(v) + '; max-age=31536000; path=/; SameSite=Lax'; }catch(e){}
+  }
 };
+// เปิดด้วยลิงก์แบบ scanner.html?u=<Web app URL> จะตั้งค่าให้เครื่องนั้นอัตโนมัติ (ใช้แจกทีมได้)
+try{
+  const qu = new URLSearchParams(location.search).get('u');
+  if(qu && /^https:\/\/script\.google\.com\/.+\/exec/.test(qu)){
+    store.set('apiUrl', qu);
+    history.replaceState(null, '', location.pathname);
+  }
+}catch(e){}
 let PIN = store.get('pin') || '';
 let scanner = null, scanning = false, busy = false, lastCode = '', lastAt = 0, torch = null, torchOn = false;
 const itemsByRow = {};
@@ -337,7 +355,7 @@ const recent = [];
 let pending = [];
 
 // ▼▼ วาง Web app URL จาก Apps Script (ลงท้าย /exec) ในเครื่องหมายคำพูดด้านล่าง แล้วทุกเครื่องจะใช้ได้ทันที ไม่ต้องตั้งค่าเอง ▼▼
-const DEFAULT_API_URL = '';   // เช่น 'https://script.google.com/macros/s/AKfycb.../exec'
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycbwN_22zRs4v_Y3oAC6xWxljfxsim9FJoU8YDUbpriO88lvGECAMPsI1JqthgBVXCu9e/exec';   // เช่น 'https://script.google.com/macros/s/AKfycb.../exec'
 // ▲▲ ถ้าเว้นว่าง แอปจะขอให้วางลิงก์ครั้งแรกในแต่ละเครื่องเหมือนเดิม ▲▲
 let API_URL = (DEFAULT_API_URL || store.get('apiUrl') || '').trim();
 async function api(fn, ...args){
