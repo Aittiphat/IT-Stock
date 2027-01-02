@@ -308,12 +308,12 @@
 <div id="banner" onclick="hideBanner()"></div>
 <div class="ov" id="deptOv" onclick="if(event.target===this)closeDept()">
   <div class="card">
-    <div class="h">✏️ แก้ไขแผนก / ที่ตั้ง / Remark</div>
+    <div class="h">✏️ แก้ไขแผนก / ที่ตั้ง</div>
     <div class="name" id="deptName" style="margin:0 0 6px"></div>
     <div class="info" style="margin:0 0 12px">แผนกเดิม: <b id="deptCur"></b></div>
     <div class="choices" id="deptChoices"></div>
-    <div class="h" style="margin:12px 0 6px">Remark (หมายเหตุ)</div>
-    <div class="field"><input id="remIn" type="text" placeholder="พิมพ์หมายเหตุ (เว้นว่าง = ไม่มี)" maxlength="300" autocomplete="off"></div>
+    <div class="h" style="margin:12px 0 6px">Location (ที่ตั้ง) — แก้ไขได้</div>
+    <div class="field"><input id="locIn" type="text" placeholder="เช่น ห้อง HOD ชั้น 1" maxlength="200" autocomplete="off"></div>
     <div class="info" id="deptErr" style="color:var(--bad)"></div>
     <div class="acts"><button class="btn sec full" onclick="closeDept()">ยกเลิก</button><button class="btn full" id="deptSave" onclick="saveDept()">บันทึก</button></div>
   </div>
@@ -432,7 +432,7 @@ function showTab(t){
 
 /* ---------- แก้ไขแผนก / ที่ตั้ง (เลือกจากชีต Department) ---------- */
 let deptOpts = [], deptLoaded = false, deptFail = false, deptShown = [], deptSel = -1, selKey = '', editRow = null;
-function deptBtn(it){ return '<button class="btn sm sec" onclick="editDept(' + it.row + ')">✏️ แก้แผนก / ที่ตั้ง / Remark</button>'; }
+function deptBtn(it){ return '<button class="btn sm sec" onclick="editDept(' + it.row + ')">✏️ แก้แผนก / ที่ตั้ง</button>'; }
 function optKey(o){ return o.dept + '|' + (o.location || ''); }
 function buildView(){
   const it = itemsByRow[editRow] || {};
@@ -452,7 +452,12 @@ function rebuildChoices(){
     (o.location ? '<small>📍 ' + esc(o.location) + '</small>' : '') + '</span><b>' + (k === deptSel ? '✓' : '') + '</b></button>'
   ).join('') + (!deptLoaded && !deptFail ? '<div class="empty">กำลังโหลดรายการแผนก…</div>' : '');
 }
-function pickDept(k){ if(!deptShown[k]) return; deptSel = k; selKey = optKey(deptShown[k]); $('deptErr').textContent = ''; rebuildChoices(); }
+function pickDept(k){
+  if(!deptShown[k]) return;
+  deptSel = k; selKey = optKey(deptShown[k]); $('deptErr').textContent = '';
+  if(deptShown[k].location) $('locIn').value = deptShown[k].location;   // เติมที่ตั้งของแผนกนั้นให้ แล้วแก้ต่อได้
+  rebuildChoices();
+}
 async function loadDepts(){
   try{
     const r = await api('apiDepartments', PIN);
@@ -468,7 +473,7 @@ function editDept(row){
   $('deptName').textContent = it.desc || it.barcode || '';
   $('deptCur').textContent = [it.dept || '(ไม่ระบุ)', it.location].filter(Boolean).join(' · ');
   $('deptErr').textContent = '';
-  $('remIn').value = it.remark || '';
+  $('locIn').value = it.location || '';
   rebuildChoices();
   $('deptOv').classList.add('show');
   setTimeout(() => { const o = $('deptChoices').querySelector('.on'); if(o) o.scrollIntoView({ block: 'center' }); }, 60);
@@ -479,27 +484,22 @@ async function saveDept(){
   const it = itemsByRow[editRow]; if(!it){ closeDept(); return; }
   const o = deptShown[deptSel] || (it.dept ? { dept: it.dept, location: it.location || '' } : null);
   if(!o){ $('deptErr').textContent = 'กรุณาเลือกแผนก'; return; }
-  const rem = $('remIn').value.trim();
-  if(o.dept === (it.dept || '') && (o.location || '') === (it.location || '') && rem === (it.remark || '')){ closeDept(); return; }
+  const loc = $('locIn').value.trim() || (o.location || '');
+  if(o.dept === (it.dept || '') && loc === (it.location || '')){ closeDept(); return; }
   const btn = $('deptSave'); btn.disabled = true; btn.textContent = 'กำลังบันทึก…';
   try{
-    const r = await api('apiSetDept', it.row, it.sig, o.dept, o.location || '', rem, $('who').value.trim(), PIN);
+    const r = await api('apiSetDept', it.row, it.sig, o.dept, loc, null, $('who').value.trim(), PIN);
     setStats(r.stats);
     itemsByRow[r.item.row] = r.item;
     pending.forEach(p => { if(p.row === r.item.row){ p.dept = r.item.dept; p.location = r.item.location; p.remark = r.item.remark; } });
     document.querySelectorAll('[data-dept-row="' + r.item.row + '"]').forEach(e => { e.textContent = '🏢 ' + r.item.dept; });
     document.querySelectorAll('[data-loc-row="' + r.item.row + '"]').forEach(e => { e.textContent = '📍 ' + r.item.location; });
-    document.querySelectorAll('[data-rem-row="' + r.item.row + '"]').forEach(e => {
-      if(r.item.remark) e.textContent = '📝 ' + r.item.remark; else e.remove();
+    document.querySelectorAll('[data-dept-row="' + r.item.row + '"]').forEach(ch => {   // การ์ดที่ยังไม่มีป้ายที่ตั้ง -> เพิ่มให้
+      const nx = ch.nextElementSibling;
+      if(r.item.location && !(nx && nx.hasAttribute('data-loc-row'))){
+        ch.insertAdjacentHTML('afterend', '<span class="chip" data-loc-row="' + r.item.row + '">📍 ' + esc(r.item.location) + '</span>');
+      }
     });
-    if(r.item.remark){                                 // การ์ดที่ยังไม่มีบรรทัดหมายเหตุ -> เพิ่มให้
-      document.querySelectorAll('[data-dept-row="' + r.item.row + '"]').forEach(ch => {
-        const box = ch.parentElement, nx = box && box.nextElementSibling;
-        if(box && !(nx && nx.hasAttribute('data-rem-row'))){
-          box.insertAdjacentHTML('afterend', '<div class="info" data-rem-row="' + r.item.row + '">📝 ' + esc(r.item.remark) + '</div>');
-        }
-      });
-    }
     closeDept();
     toast('บันทึกลงชีตแล้ว: ' + r.item.dept + (r.item.location ? ' · ' + r.item.location : ''));
     if($('panePend') && !$('panePend').hidden) renderPending();
@@ -820,8 +820,7 @@ function itemHtml(it){
   if(it.location) chips.push('<span class="chip" data-loc-row="' + it.row + '">📍 ' + esc(it.location) + '</span>');
   if(it.owner) chips.push('<span class="chip">👤 ' + esc(it.owner) + '</span>');
   if(it.status === 'Disable') chips.push('<span class="chip dis">Disable</span>');
-  return '<div class="name">' + esc(it.desc || '(ไม่มีชื่อ)') + '</div><div class="chips">' + chips.join('') + '</div>' +
-    (it.remark ? '<div class="info" data-rem-row="' + it.row + '">📝 ' + esc(it.remark) + '</div>' : '');
+  return '<div class="name">' + esc(it.desc || '(ไม่มีชื่อ)') + '</div><div class="chips">' + chips.join('') + '</div>';
 }
 function render(res, code){
   if(res.stats) setStats(res.stats);
